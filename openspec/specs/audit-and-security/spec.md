@@ -86,15 +86,23 @@ TBD - created by archiving change appserver-spec-as-is. Update Purpose after arc
 - **THEN** 审计日志记录 `{action: "account.login.apiKey", detail: {keyLength: N}}`，不记录 key 值
 
 ### Requirement: Pending server request tracking
-系统 SHALL 在 Gateway 内存中维护 `pendingServerRequests: Map<id, PendingServerRequestView>`，记录来自 app-server 的审批请求。
+系统 SHALL 在 Gateway 内存中维护 `pendingServerRequests: Map<id, PendingServerRequestView>`，记录来自 app-server 的审批请求和 question 请求。
 
 #### Scenario: Server request received
 - **WHEN** app-server 发送 server request（如命令审批、文件审批、用户问题）
 - **THEN** 将其归一化为 `PendingServerRequestView`，存入 pendingServerRequests Map，通过 WebSocket 推送 `{type: "server-request", request}` 到浏览器
 
 #### Scenario: Server request resolved
-- **WHEN** 已认证用户 POST `/api/codex/requests/{requestId}/resolve` 并提供 response
-- **THEN** 从 pendingServerRequests 中查找并验证 requestId 存在，调用 `peer.respondToServerRequest(id, response)`，从 Map 中删除，推送 `{type: "server-request-resolved", requestId}` 到浏览器
+- **WHEN** 已认证用户 POST `/api/codex/requests/{requestId}/resolve` 并提供可构造 response 的值或完整 response
+- **THEN** 从 pendingServerRequests 中查找并验证 requestId 存在，构造或使用对应 app-server response，调用 `peer.respondToServerRequest(id, response)`
+- **AND** 只有当 `peer.respondToServerRequest` 成功后，系统 SHALL 从 Map 中删除该 request
+- **AND** 只有成功后，系统 SHALL 推送 `{type: "server-request-resolved", requestId}` 到浏览器
+
+#### Scenario: Server request resolve failed
+- **WHEN** `peer.respondToServerRequest(id, response)` 抛出错误或 app-server 拒绝 response
+- **THEN** 系统 MUST 保留 pendingServerRequests 中的该 request
+- **AND** 系统 MUST NOT 推送 `server-request-resolved`
+- **AND** API MUST 返回错误，使前端能够显示失败并允许用户重试
 
 #### Scenario: Unknown request ID rejected
 - **WHEN** requestId 不存在于 pendingServerRequests 中
@@ -113,6 +121,13 @@ TBD - created by archiving change appserver-spec-as-is. Update Purpose after arc
 #### Scenario: Command approval request
 - **WHEN** app-server 发送 `item/commandExecution/requestApproval`
 - **THEN** 归一化为 `{kind: "command_approval", title: "命令审批", options: approvalOptions}`
+
+#### Scenario: User input question request
+- **WHEN** app-server 发送 `item/tool/requestUserInput`
+- **THEN** 归一化为 `{kind: "question", title: "需要你回答", description: <question text>, options: <question options>}`
+- **AND** 每个 option 的 value MUST 优先使用 option `id`，没有 id 时使用 option `label`
+- **AND** 每个 option 的 label MUST 使用 option `label`
+- **AND** option description 存在时 MUST 保留
 
 #### Scenario: Dynamic tool call request
 - **WHEN** app-server 发送 `item/tool/call`
@@ -136,11 +151,14 @@ TBD - created by archiving change appserver-spec-as-is. Update Purpose after arc
 - **WHEN** 用户选择 "decline" 回应权限审批
 - **THEN** 发送 `{permissions: {}, scope: "turn"}` 给 app-server
 
-**Open Questions**
+#### Scenario: Answer question
+- **WHEN** 用户选择 value 为 `"fast"` 的 question 选项，且 question id 为 `"mode"`
+- **THEN** 发送 `{answers: {mode: {answers: ["fast"]}}}` 给 app-server
+- **AND** response 顶层 MUST 包含 `answers`
+- **AND** response MUST NOT 包含 `{decision: "approve"}` 或 `{decision: "deny"}`
 
-1. **审计日志写入失败无降级**：`appendAuditEvent` 使用 `appendFile`，如果磁盘满或路径无效，整个请求会抛错。对于非关键操作（如 list threads），审计失败不应阻止业务。是否需要将审计写入设为 best-effort（catch 错误后仅 console.error）？
-2. **审计操作覆盖不完整**：当前仅约一半的写操作记录审计日志。读操作几乎不记录。是否需要为所有写操作增加审计？读操作的审计是否必要（可能产生大量日志）？
-3. **request.resolve 的审计包含完整 response**：`request.resolve` 审计记录包含 `{requestId, response: body.response}`。response 中可能包含敏感数据（如权限审批中的 permissions 结构）。是否应该脱敏？
-4. **Pending request Map 无大小限制**：`pendingServerRequests` Map 无上限。如果 app-server 频繁发送审批请求而客户端不响应，Map 会持续增长。是否需要设置上限或超时清理？
-5. **Server request 审计日志中的 response 是否经过脱敏**：`request.resolve` 记录了完整 response，但 `redact` 函数只匹配 `token/secret/password/url` 关键字。如果 response 包含其他敏感信息（如 API Key、个人数据），不会被自动脱敏。
+#### Scenario: Question without id
+- **WHEN** question params 不包含可用 question id
+- **THEN** 系统 MUST 不构造会被 app-server 拒绝的空 answers response
+- **AND** API 或 UI MUST 返回清晰错误，提示该 question 无法回答
 
