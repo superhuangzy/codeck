@@ -10,8 +10,12 @@ test-results/
 .env
 .env.*
 !.env.example
+!.env.docker.example
 /uploads/
 /logs/
+/data/
+dev.log
+nohup.out
 next-env.d.ts
 tsconfig.tsbuildinfo
 *.sqlite
